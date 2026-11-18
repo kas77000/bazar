@@ -1,6 +1,6 @@
 """One-off: orders tested with 9012 tag 148 -> table + cumDoneQty-per-minute charts.
 
-    python tag148_report.py --hdb HOST:PORT [--rdb HOST:PORT] [--out tag148_report.html]
+    python tag148_report.py --hdb HOST:PORT --rdb HOST:PORT [--today YYYY-MM-DD] [--out ...]
     python tag148_report.py --demo            # fake data, to check the page
 
 For the orders below (read off the Teams table):
@@ -11,8 +11,10 @@ For the orders below (read off the Teams table):
      that minute), make cast to long.
 Writes one self-contained HTML: the table, a "See graph" button per row, the chart in a modal.
 
-Today's orders are in the RDB (no date column); pass --rdb for them, otherwise the HDB is
-asked and they come back empty.
+Orders dated today are read from the RDB (it has no date column), all others from the
+HDB. Both are required while the list holds both kinds of date; the script stops and says
+which one is missing. --today overrides what counts as today (default: this machine's
+date), e.g. to keep reading yesterday from the RDB before the HDB has it.
 """
 from __future__ import annotations
 
@@ -85,18 +87,28 @@ def connect(endpoint: str):
     return kx.SyncQConnection(host=host, port=int(port), timeout=60.0)
 
 
-def fetch(hdb: str, rdb: str | None) -> list[dict]:
-    today = dt.date.today()
+def fetch(hdb: str | None, rdb: str | None, today: dt.date) -> list[dict]:
+    """Orders dated `today` are read from the RDB (no date column there); every
+    other day from the HDB. Refuses to start without the server a date needs, rather
+    than coming back with empty rows for it."""
     by_date: dict[str, list[int]] = {}
     for d, i in ORDERS:
         by_date.setdefault(d, []).append(i)
+    live_days = [d for d in by_date if dt.date.fromisoformat(d) == today]
+    past_days = [d for d in by_date if d not in live_days]
+    if live_days and not rdb:
+        sys.exit(f"orders dated today ({', '.join(live_days)}) are only in the RDB: "
+                 "add --rdb HOST:PORT")
+    if past_days and not hdb:
+        sys.exit(f"orders from earlier days ({', '.join(past_days)}) are in the HDB: "
+                 "add --hdb HOST:PORT")
 
-    h_hdb = connect(hdb)
-    h_rdb = connect(rdb) if rdb else None
+    h_hdb = connect(hdb) if past_days else None
+    h_rdb = connect(rdb) if live_days else None
     info, curves = {}, {}
     for d, ids in by_date.items():
         day = dt.date.fromisoformat(d)
-        live = day == today and h_rdb is not None
+        live = d in live_days
         h = h_rdb if live else h_hdb
         where = "RDB" if live else "HDB"
         try:
@@ -106,6 +118,10 @@ def fetch(hdb: str, rdb: str | None) -> list[dict]:
             print(f"  {d} ({where}): FAILED {type(e).__name__}: {e}")
             continue
         print(f"  {d} ({where}): {len(t)} target rows, {len(c)} minute points")
+        if len(t) == 0:
+            print(f"    nothing for {d} on the {where}: "
+                  + ("is it today's RDB (not rolled to a new day)?" if live
+                     else "is that day in this HDB yet? (use --today to send it to the RDB)"))
         for r in t.to_dict("records"):
             info[(d, int(r["id_target"]))] = (str(r.get("sym") or ""), tag148(r.get("fixmsg")))
         for r in c.sort_values(["id_target", "minute"]).to_dict("records"):
@@ -144,15 +160,17 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--hdb", help="OMS historical server host:port")
     ap.add_argument("--rdb", help="OMS real-time server host:port, for today's orders")
+    ap.add_argument("--today", type=dt.date.fromisoformat, default=dt.date.today(),
+                    help="the date whose orders are read from the RDB (default: today)")
     ap.add_argument("--demo", action="store_true", help="fake data, no kdb")
     ap.add_argument("--out", default=str(Path(__file__).with_name("tag148_report.html")))
     a = ap.parse_args()
     if a.demo:
         rows, title = demo(), "Tag 148 orders (DEMO DATA)"
-    elif a.hdb:
-        rows, title = fetch(a.hdb, a.rdb), "Tag 148 orders"
+    elif a.hdb or a.rdb:
+        rows, title = fetch(a.hdb, a.rdb, a.today), "Tag 148 orders"
     else:
-        sys.exit("give --hdb HOST:PORT (and --rdb for today's orders), or --demo")
+        sys.exit("give --hdb HOST:PORT and --rdb HOST:PORT (today's orders), or --demo")
     write_html(rows, Path(a.out), title)
     missing = [f"{r['date']} {r['id_target']}" for r in rows if not r["curve"]]
     print(f"wrote {a.out}: {len(rows)} orders, {len(rows) - len(missing)} with a curve")

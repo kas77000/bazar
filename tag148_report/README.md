@@ -9,7 +9,10 @@ python tag148_report.py --hdb HDB_HOST:PORT --rdb RDB_HOST:PORT   # writes tag14
 python tag148_report.py --demo                                     # fake data, to check the page
 ```
 
-- `--rdb` is only needed for orders dated today (the RDB has no `date` column).
+- Orders dated **today** (18 Nov) are read from the **RDB** (`--rdb`, no `date` column
+  there), all others from the **HDB** (`--hdb`). The script stops and says which is
+  missing rather than returning empty rows. `--today YYYY-MM-DD` overrides which
+  date goes to the RDB (default: this machine's date).
 - Tag 148 comes from `target.fixmsg`, inside 9012 (`...^148=alpha,beta[,mode]^...`).
 - The curve is `cumDoneQty:sums make` from `workorder`, sorted by `t_gen`, one point per
   minute (the last running total in that minute), `make` cast to long. `make` is
