@@ -1,6 +1,6 @@
 """One-off: orders tested with 9012 tag 148 -> table + cumDoneQty-per-minute charts.
 
-    python tag148_report.py --hdb HOST:PORT --rdb HOST:PORT [--today YYYY-MM-DD] [--out ...]
+    python tag148_report.py --hdb HOST:PORT --rdb HOST:PORT --vprof HOST:PORT [--today YYYY-MM-DD] [--out ...]
     python tag148_report.py --demo            # fake data, to check the page
 
 For the orders below (read off the Teams table):
@@ -9,6 +9,11 @@ For the orders below (read off the Teams table):
          select id_target, t_gen.minute, cumDoneQty:sums make from workorder where date=d, id_target=x
      but sorted by t_gen and reduced to one point per minute (the last running total in
      that minute), make cast to long.
+  3. the VPROF gateway -> the symbol's volume profile, recalibrated to the order's
+     t_start -> t_end (auctions per doopen / doclose) and scaled to its size: the
+     EXPECTED cumulative quantity, drawn next to the actual cumDoneQty. Same code as
+     liveOrdersPOC's Order Volume Profile (vprofile.py); the profile used for date D is
+     the previous business day's (built at that day's close), going back up to 5 days.
 Writes one self-contained HTML: the table, a "See graph" button per row, the chart in a modal.
 
 Orders dated today are read from the RDB (it has no date column), all others from the
@@ -25,6 +30,9 @@ import random
 import re
 import sys
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import vprofile  # noqa: E402  (copied from liveOrdersPOC/poll/backend/profile.py)
 
 ORDERS = [  # (date, id_target)
     ("2026-11-10", 532240191), ("2026-11-10", 1210097505), ("2026-11-10", 1210097566),
@@ -45,9 +53,11 @@ ORDERS = [  # (date, id_target)
 
 # id_target is cast to long on the kdb side so the Python ints match whatever its type is.
 Q_TARGET_HDB = """{[d;ids]
-  select id_target:`long$id_target, sym, fixmsg from target where date=d, (`long$id_target) in ids}"""
+  select id_target:`long$id_target, sym, fixmsg, t_start, t_end, size:`long$size, doopen, doclose
+    from target where date=d, (`long$id_target) in ids}"""
 Q_TARGET_RDB = """{[ids]
-  select id_target:`long$id_target, sym, fixmsg from target where (`long$id_target) in ids}"""
+  select id_target:`long$id_target, sym, fixmsg, t_start, t_end, size:`long$size, doopen, doclose
+    from target where (`long$id_target) in ids}"""
 Q_CURVE_HDB = """{[d;ids]
   w:`id_target`t_gen xasc select id_target:`long$id_target, t_gen, make:`long$make
       from workorder where date=d, (`long$id_target) in ids;
@@ -81,13 +91,51 @@ def to_hhmm(v) -> str:
     return f"{m // 60:02d}:{m % 60:02d}"
 
 
+def to_min(v) -> int | None:
+    """kdb time / timespan / minute -> minutes of day; None when null."""
+    if v is None:
+        return None
+    try:
+        if v != v:            # NaN / NaT
+            return None
+    except Exception:
+        pass
+    if hasattr(v, "total_seconds"):
+        return int(v.total_seconds() // 60)
+    if hasattr(v, "hour"):
+        return v.hour * 60 + v.minute
+    return int(v)
+
+
+def flag(v) -> bool:
+    """kdb 0/1 flag; missing or null -> True (as liveOrdersPOC and core-vp)."""
+    try:
+        return True if v is None or v != v else bool(int(v))
+    except Exception:
+        return True
+
+
+def expected_curve(vp, o: dict, day: dt.date) -> dict:
+    """The order's expected cumulative quantity: the profile cut to its window and
+    rescaled to 100% of the order (vprofile.order_profile), times its size."""
+    if o.get("start") is None or o.get("end") is None:
+        raise ValueError("no t_start / t_end on the order")
+    full = vp.get(o["sym"], today=day)
+    op = vprofile.order_profile(full, o["start"], o["end"], o["doopen"], o["doclose"])
+    size = o["size"] or 0
+    pts = [[to_hhmm(op["rows"][0]["start"]), 0]]
+    pts += [[to_hhmm(r["end"]), round(r["cum"] * size)] for r in op["rows"]]
+    return dict(expected=pts, profile_date=full["date"], v12=op["v12"],
+                auctions=[a for a, k in (("open", "open_included"), ("close", "close_included")) if op[k]])
+
+
 def connect(endpoint: str):
     import pykx as kx
     host, _, port = endpoint.rpartition(":")
     return kx.SyncQConnection(host=host, port=int(port), timeout=60.0)
 
 
-def fetch(hdb: str | None, rdb: str | None, today: dt.date) -> list[dict]:
+def fetch(hdb: str | None, rdb: str | None, vprof: str | None, today: dt.date) -> list[dict]:
     """Orders dated `today` are read from the RDB (no date column there); every
     other day from the HDB. Refuses to start without the server a date needs, rather
     than coming back with empty rows for it."""
@@ -123,7 +171,11 @@ def fetch(hdb: str | None, rdb: str | None, today: dt.date) -> list[dict]:
                   + ("is it today's RDB (not rolled to a new day)?" if live
                      else "is that day in this HDB yet? (use --today to send it to the RDB)"))
         for r in t.to_dict("records"):
-            info[(d, int(r["id_target"]))] = (str(r.get("sym") or ""), tag148(r.get("fixmsg")))
+            info[(d, int(r["id_target"]))] = dict(
+                sym=str(r.get("sym") or ""), tag148=tag148(r.get("fixmsg")),
+                start=to_min(r.get("t_start")), end=to_min(r.get("t_end")),
+                size=int(r["size"]) if r.get("size") == r.get("size") and r.get("size") is not None else None,
+                doopen=flag(r.get("doopen")), doclose=flag(r.get("doclose")))
         for r in c.sort_values(["id_target", "minute"]).to_dict("records"):
             curves.setdefault((d, int(r["id_target"])), []).append(
                 [to_hhmm(r["minute"]), int(r["cumDoneQty"])])
@@ -131,22 +183,51 @@ def fetch(hdb: str | None, rdb: str | None, today: dt.date) -> list[dict]:
         if h is not None:
             h.close()
 
-    return [dict(date=d, id_target=i, sym=info.get((d, i), ("", None))[0],
-                 tag148=info.get((d, i), ("", None))[1], curve=curves.get((d, i), []))
-            for d, i in ORDERS]
+    vp = None
+    if vprof:
+        host, _, port = vprof.rpartition(":")
+        vp = vprofile.VprofSource(host, int(port))
+    rows = [build_row(d, i, info.get((d, i)), curves.get((d, i), []), vp) for d, i in ORDERS]
+    if vp is not None:
+        vp.close()
+    return rows
+
+
+def build_row(d: str, i: int, o: dict | None, curve: list, vp) -> dict:
+    o = o or {}
+    row = dict(date=d, id_target=i, sym=o.get("sym", ""), tag148=o.get("tag148"),
+               start=to_hhmm(o["start"]) if o.get("start") is not None else None,
+               end=to_hhmm(o["end"]) if o.get("end") is not None else None,
+               size=o.get("size"), curve=curve, expected=None, profile_error=None)
+    if vp is None:
+        row["profile_error"] = "no --vprof given"
+    elif not o:
+        row["profile_error"] = "order not found in target"
+    else:
+        try:
+            row.update(expected_curve(vp, o, dt.date.fromisoformat(d)))
+        except Exception as e:
+            row["profile_error"] = f"{type(e).__name__}: {e}"
+            print(f"  profile {d} {i} {o.get('sym')}: {row['profile_error']}")
+    return row
 
 
 def demo() -> list[dict]:
     rng = random.Random(148)
+    vp = vprofile.MockVprof()
     rows = []
     for d, i in ORDERS:
-        start = rng.choice([480, 540, 570, 600])
-        n, cum, pts = rng.randint(60, 300), 0, []
-        for m in range(start, start + n, rng.choice([1, 1, 2, 3])):
-            cum += rng.choice([0, 0, 100, 200, 500])
-            pts.append([f"{m // 60:02d}:{m % 60:02d}", cum])
-        rows.append(dict(date=d, id_target=i, sym="DEMO.KS",
-                         tag148=f"{rng.choice([0.2, 0.5, 1.0])},{rng.choice([0.5, 1, 2])}", curve=pts))
+        start = rng.choice([570, 600, 630, 780])
+        end = min(start + rng.choice([90, 150, 240, 360]), 960)
+        size = rng.choice([5000, 20000, 100000])
+        cum, pts = 0, []
+        for m in range(start, end, rng.choice([1, 2, 3])):
+            if not 690 <= m < 780:                   # the simulated lunch
+                cum = min(size, cum + rng.choice([0, 0, size // 300, size // 120]))
+            pts.append([to_hhmm(m), cum])
+        o = dict(sym="DEMO.KS", tag148=f"{rng.choice([0.2, 0.5, 1.0])},{rng.choice([0.5, 1, 2])}",
+                 start=start, end=end, size=size, doopen=True, doclose=True)
+        rows.append(build_row(d, i, o, pts, vp))
     return rows
 
 
@@ -160,6 +241,7 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--hdb", help="OMS historical server host:port")
     ap.add_argument("--rdb", help="OMS real-time server host:port, for today's orders")
+    ap.add_argument("--vprof", help="VPROF gateway host:port, for the expected (profile) curve")
     ap.add_argument("--today", type=dt.date.fromisoformat, default=dt.date.today(),
                     help="the date whose orders are read from the RDB (default: today)")
     ap.add_argument("--demo", action="store_true", help="fake data, no kdb")
@@ -168,12 +250,14 @@ def main():
     if a.demo:
         rows, title = demo(), "Tag 148 orders (DEMO DATA)"
     elif a.hdb or a.rdb:
-        rows, title = fetch(a.hdb, a.rdb, a.today), "Tag 148 orders"
+        rows, title = fetch(a.hdb, a.rdb, a.vprof, a.today), "Tag 148 orders"
     else:
         sys.exit("give --hdb HOST:PORT and --rdb HOST:PORT (today's orders), or --demo")
     write_html(rows, Path(a.out), title)
     missing = [f"{r['date']} {r['id_target']}" for r in rows if not r["curve"]]
-    print(f"wrote {a.out}: {len(rows)} orders, {len(rows) - len(missing)} with a curve")
+    with_exp = sum(1 for r in rows if r["expected"])
+    print(f"wrote {a.out}: {len(rows)} orders, {len(rows) - len(missing)} with a done curve, "
+          f"{with_exp} with an expected (profile) curve")
     if missing:
         print("  no workorder rows for:", ", ".join(missing))
 
