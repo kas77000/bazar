@@ -258,6 +258,17 @@ def main():
     with_exp = sum(1 for r in rows if r["expected"])
     print(f"wrote {a.out}: {len(rows)} orders, {len(rows) - len(missing)} with a done curve, "
           f"{with_exp} with an expected (profile) curve")
+    if with_exp < len(rows):
+        # why the volume profile is missing, most common reason first
+        reasons: dict[str, int] = {}
+        for r in rows:
+            if not r["expected"]:
+                reasons[r["profile_error"] or "unknown"] = reasons.get(r["profile_error"] or "unknown", 0) + 1
+        print(f"  NO expected curve for {len(rows) - with_exp} orders:")
+        for why, n in sorted(reasons.items(), key=lambda kv: -kv[1]):
+            print(f"    {n:3d} x {why}")
+        if "no --vprof given" in reasons:
+            print("  -> add --vprof VPROF_HOST:PORT to draw the volume profile")
     if missing:
         print("  no workorder rows for:", ", ".join(missing))
 
