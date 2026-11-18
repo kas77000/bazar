@@ -6,10 +6,10 @@
 <title>Tag 148 Orders</title>
 <style>
   :root { --bg:#f4f5f7; --card:#fff; --text:#1d2330; --muted:#6b7280; --line:#e7e9ee;
-          --series:#2a78d6; --series2:#eb6834; --hover:#f0f3f8; }
+          --series:#2a78d6; --series2:#eb6834; --series3:#1baf7a; --hover:#f0f3f8; }
   @media (prefers-color-scheme: dark) {
     :root { --bg:#0f1115; --card:#181b21; --text:#e6e8ec; --muted:#9aa1ad; --line:#2a2f38;
-            --series:#3987e5; --series2:#d95926; --hover:#22262e; }
+            --series:#3987e5; --series2:#d95926; --series3:#199e70; --hover:#22262e; }
   }
   * { box-sizing: border-box; }
   body { margin:0; background:var(--bg); color:var(--text);
@@ -44,9 +44,12 @@
   .ln { fill:none; stroke:var(--series); stroke-width:2; stroke-linejoin:round; }
   .ln2 { fill:none; stroke:var(--series2); stroke-width:2; stroke-dasharray:6 4; stroke-linejoin:round; }
   .dot2 { fill:var(--series2); stroke:var(--card); stroke-width:2; }
+  .ln3 { fill:none; stroke:var(--series3); stroke-width:2; stroke-linejoin:round; }
+  .dot3 { fill:var(--series3); stroke:var(--card); stroke-width:2; }
   .legend { display:flex; gap:18px; font-size:12px; color:var(--muted); margin:2px 0 4px; }
   .legend i { display:inline-block; width:16px; height:0; border-top:2px solid var(--series); vertical-align:middle; margin-right:6px; }
   .legend i.e { border-top:2px dashed var(--series2); }
+  .legend i.v { border-top:2px solid var(--series3); }
   .warn { color:#b03a3a; }
   @media (prefers-color-scheme: dark) { .warn { color:#f07171; } }
   .cross { stroke:var(--muted); stroke-dasharray:3 3; }
@@ -60,7 +63,8 @@
   <h1>__TITLE__</h1>
   <div class="sub">generated __GENERATED__</div>
   <div class="sub">Done = running total of <code>workorder.make</code> by <code>t_gen</code>, one point per minute.
-    Expected = the symbol's volume profile recalibrated to the order's start → end, times its size.</div>
+    Expected = the symbol's volume profile recalibrated to the order's start → end, times its size.
+    VPCT = the engine's <code>target_column</code> VPCT value (fraction of the order), times its size.</div>
   <table>
     <thead><tr><th>date</th><th>id_target</th><th>148</th><th>sym</th><th>window</th><th>size</th><th></th></tr></thead>
     <tbody id="rows"></tbody>
@@ -89,7 +93,7 @@ document.getElementById("rows").innerHTML = DATA.map((r, i) => `
       <td>${esc(r.sym)}</td>
       <td>${r.start ? `${esc(r.start)}–${esc(r.end)}` : '<span class="none">–</span>'}</td>
       <td>${r.size != null ? fmt(r.size) : '<span class="none">–</span>'}</td>
-      <td><button data-i="${i}" ${r.curve.length || r.expected ? "" : "disabled title='no data'"}>See graph</button></td></tr>`).join("");
+      <td><button data-i="${i}" ${r.curve.length || r.expected || r.vpct ? "" : "disabled title='no data'"}>See graph</button></td></tr>`).join("");
 
 function niceMax(v) {
   if (v <= 0) return 1;
@@ -113,12 +117,15 @@ function draw(r) {
   const W = 780, H = 320, L = 70, R = 16, T = 14, B = 34;
   const done = r.curve.map(([t, v]) => [toMin(t), v]);
   const exp = (r.expected || []).map(([t, v]) => [toMin(t), v]);
-  const all = done.concat(exp);
+  const vp = (r.vpct || []).map(([t, v, raw]) => [toMin(t), v, raw]);
+  const all = done.concat(exp, vp);
   const x0 = Math.min(...all.map((p) => p[0])), x1 = Math.max(x0 + 1, ...all.map((p) => p[0]));
   const yMax = niceMax(Math.max(...all.map((p) => p[1])) * 1.05);
   const x = (m) => L + (m - x0) / (x1 - x0) * (W - L - R);
   const y = (v) => H - B - v / yMax * (H - T - B);
   const path = (pts) => pts.map((p, i) => `${i ? "L" : "M"}${x(p[0])},${y(p[1])}`).join("");
+  // VPCT holds its value until the next update: a step line
+  const stepPath = (pts) => pts.map((p, i) => i ? `H${x(p[0])}V${y(p[1])}` : `M${x(p[0])},${y(p[1])}`).join("");
   const span = x1 - x0, step = span > 360 ? 60 : span > 120 ? 30 : span > 40 ? 10 : 5;
   let xt = ""; for (let m = Math.ceil(x0 / step) * step; m <= x1; m += step)
     xt += `<text class="tick" x="${x(m)}" y="${H - 10}" text-anchor="middle">${clock(m)}</text>`;
@@ -127,32 +134,38 @@ function draw(r) {
            <text class="tick" x="${L - 8}" y="${y(v) + 4}" text-anchor="end">${fmt(v)}</text>`; }
   document.getElementById("lg").innerHTML =
     (done.length ? `<span><i></i>Done (cumDoneQty)</span>` : "") +
-    (exp.length ? `<span><i class="e"></i>Expected (profile on the order's window)</span>` : "");
+    (exp.length ? `<span><i class="e"></i>Expected (profile on the order's window)</span>` : "") +
+    (vp.length ? `<span><i class="v"></i>VPCT × size</span>` : "");
   const el = document.getElementById("chart");
   el.innerHTML = `<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="done vs expected cumulative quantity">
       ${yt}${xt}
       ${exp.length ? `<path class="ln2" d="${path(exp)}"/>` : ""}
+      ${vp.length ? `<path class="ln3" d="${stepPath(vp)}"/>` : ""}
       ${done.length ? `<path class="ln" d="${path(done)}"/>` : ""}
       <line class="cross" id="cx" y1="${T}" y2="${H - B}" style="display:none"/>
       <circle class="dot2" id="ce" r="4" style="display:none"/>
+      <circle class="dot3" id="cv" r="4" style="display:none"/>
       <circle class="dot" id="cd" r="4" style="display:none"/>
       <rect id="hit" x="${L}" y="${T}" width="${W - L - R}" height="${H - T - B}" fill="transparent"/></svg>
     <div class="tip" id="tip" style="display:none"></div>`;
   const svg = el.querySelector("svg"), cx = el.querySelector("#cx"), cd = el.querySelector("#cd"),
-        ce = el.querySelector("#ce"), tip = el.querySelector("#tip");
+        ce = el.querySelector("#ce"), cv = el.querySelector("#cv"), tip = el.querySelector("#tip");
   svg.querySelector("#hit").addEventListener("mousemove", (e) => {
     const b = svg.getBoundingClientRect(), mx = (e.clientX - b.left) / b.width * W;
     const m = Math.round(x0 + (mx - L) / (W - L - R) * (x1 - x0)), px = x(m);
     const dv = done.length ? stepAt(done, m) : null, ev = exp.length ? lineAt(exp, m) : null;
+    let vv = null; for (const p of vp) { if (p[0] <= m) vv = p; else break; }
     cx.setAttribute("x1", px); cx.setAttribute("x2", px); cx.style.display = "";
     if (dv != null) { cd.setAttribute("cx", px); cd.setAttribute("cy", y(dv)); cd.style.display = ""; } else cd.style.display = "none";
     if (ev != null) { ce.setAttribute("cx", px); ce.setAttribute("cy", y(ev)); ce.style.display = ""; } else ce.style.display = "none";
+    if (vv) { cv.setAttribute("cx", px); cv.setAttribute("cy", y(vv[1])); cv.style.display = ""; } else cv.style.display = "none";
     tip.style.display = ""; tip.style.left = `${px / W * 100}%`;
     tip.style.transform = `translateX(${px / W > .8 ? "-100%" : px / W < .2 ? "0" : "-50%"})`;
     const gap = dv != null && ev != null ? ` · ${dv >= ev ? "ahead" : "behind"} ${fmt(Math.abs(Math.round(dv - ev)))}` : "";
-    tip.innerHTML = `<b>${clock(m)}</b> · done ${dv != null ? fmt(dv) : "–"} · expected ${ev != null ? fmt(Math.round(ev)) : "–"}${gap}`;
+    tip.innerHTML = `<b>${clock(m)}</b> · done ${dv != null ? fmt(dv) : "–"} · expected ${ev != null ? fmt(Math.round(ev)) : "–"}${gap}` +
+      (vp.length ? ` · VPCT ${vv ? `${fmt(vv[1])} (${vv[2]})` : "–"}` : "");
   });
-  svg.addEventListener("mouseleave", () => { cx.style.display = cd.style.display = ce.style.display = tip.style.display = "none"; });
+  svg.addEventListener("mouseleave", () => { cx.style.display = cd.style.display = ce.style.display = cv.style.display = tip.style.display = "none"; });
 }
 
 const back = document.getElementById("back");
@@ -162,9 +175,11 @@ function open(i) {
   const prof = r.expected
     ? `profile of ${esc(r.profile_date)} · ${(r.v12 * 100).toFixed(1)}% of the day in the window · auctions: ${esc(r.auctions.join(" + ") || "none")}`
     : `<span class="warn">no expected curve: ${esc(r.profile_error || "unknown")}</span>`;
+  const vpi = r.vpct ? `VPCT: ${r.vpct.length} points, dvalue read as ${esc(r.vpct_unit)}`
+    : `<span class="warn">no VPCT curve: ${esc(r.vpct_error || "unknown")}</span>`;
   document.getElementById("mm").innerHTML =
     `148 = <span class="t148">${esc(r.tag148 ?? "–")}</span> · ${esc(r.sym)} · window ${esc(r.start ?? "–")}–${esc(r.end ?? "–")}` +
-    ` · size ${r.size != null ? fmt(r.size) : "–"} · final done ${last ? fmt(last[1]) : "–"}<br>${prof}`;
+    ` · size ${r.size != null ? fmt(r.size) : "–"} · final done ${last ? fmt(last[1]) : "–"}<br>${prof}<br>${vpi}`;
   draw(r); back.classList.add("on");
 }
 const close = () => back.classList.remove("on");

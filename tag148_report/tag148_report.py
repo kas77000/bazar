@@ -14,6 +14,10 @@ For the orders below (read off the Teams table):
      EXPECTED cumulative quantity, drawn next to the actual cumDoneQty. Same code as
      liveOrdersPOC's Order Volume Profile (vprofile.py); the profile used for date D is
      the previous business day's (built at that day's close), going back up to 5 days.
+  4. target_column  -> the engine's VPCT curve, as in
+         select time, cname, dvalue from target_column where date=d, id_target=x, cname like "VPCT"
+     one point per minute (the last value in the minute). dvalue is read as the cumulative
+     fraction of the order (values above 1.5 are taken as percent) and drawn as dvalue x size.
 Writes one self-contained HTML: the table, a "See graph" button per row, the chart in a modal.
 
 Orders dated today are read from the RDB (it has no date column), all others from the
@@ -68,6 +72,15 @@ Q_CURVE_RDB = """{[ids]
       from workorder where (`long$id_target) in ids;
   w:update cumDoneQty:sums make by id_target from w;
   0!select last cumDoneQty by id_target, minute:t_gen.minute from w}"""
+
+Q_VPCT_HDB = """{[d;ids]
+  w:`id_target`time xasc select id_target:`long$id_target, time, dvalue:`float$dvalue
+      from target_column where date=d, (`long$id_target) in ids, cname like "VPCT";
+  0!select last dvalue by id_target, minute:time.minute from w}"""
+Q_VPCT_RDB = """{[ids]
+  w:`id_target`time xasc select id_target:`long$id_target, time, dvalue:`float$dvalue
+      from target_column where (`long$id_target) in ids, cname like "VPCT";
+  0!select last dvalue by id_target, minute:time.minute from w}"""
 
 # 148 as a 9012 sub-tag: after ^ (or right after "9012="), or as a tag of its own
 TAG148 = re.compile(r"(?:^|[\^;|\x01]|9012=)148=([^\^;|\x01]*)")
@@ -129,6 +142,18 @@ def expected_curve(vp, o: dict, day: dt.date) -> dict:
                 auctions=[a for a, k in (("open", "open_included"), ("close", "close_included")) if op[k]])
 
 
+def vpct_curve(raw: list, size) -> dict:
+    """[[HH:MM, dvalue], ...] -> the VPCT target as a quantity (dvalue x size).
+    dvalue is a fraction of the order; a curve whose values go above 1.5 is in percent."""
+    if not raw:
+        return dict(vpct=None, vpct_error="no VPCT rows in target_column")
+    if not size:
+        return dict(vpct=None, vpct_error="no size on the order")
+    scale = 100.0 if max(v for _, v in raw) > 1.5 else 1.0
+    return dict(vpct=[[t, round(v / scale * size), v] for t, v in raw],
+                vpct_unit="%" if scale == 100.0 else "fraction", vpct_error=None)
+
+
 def connect(endpoint: str):
     import pykx as kx
     host, _, port = endpoint.rpartition(":")
@@ -153,7 +178,7 @@ def fetch(hdb: str | None, rdb: str | None, vprof: str | None, today: dt.date) -
 
     h_hdb = connect(hdb) if past_days else None
     h_rdb = connect(rdb) if live_days else None
-    info, curves = {}, {}
+    info, curves, vpcts = {}, {}, {}
     for d, ids in by_date.items():
         day = dt.date.fromisoformat(d)
         live = d in live_days
@@ -179,6 +204,16 @@ def fetch(hdb: str | None, rdb: str | None, vprof: str | None, today: dt.date) -
         for r in c.sort_values(["id_target", "minute"]).to_dict("records"):
             curves.setdefault((d, int(r["id_target"])), []).append(
                 [to_hhmm(r["minute"]), int(r["cumDoneQty"])])
+        try:   # on its own: a VPCT failure must not lose the rest of the day
+            v = (h(Q_VPCT_RDB, ids) if live else h(Q_VPCT_HDB, day, ids)).pd()
+        except Exception as e:
+            print(f"  {d} ({where}): VPCT FAILED {type(e).__name__}: {e}")
+            continue
+        print(f"  {d} ({where}): {len(v)} VPCT minute points")
+        for r in v.sort_values(["id_target", "minute"]).to_dict("records"):
+            if r["dvalue"] == r["dvalue"]:      # skip nulls
+                vpcts.setdefault((d, int(r["id_target"])), []).append(
+                    [to_hhmm(r["minute"]), float(r["dvalue"])])
     for h in (h_hdb, h_rdb):
         if h is not None:
             h.close()
@@ -187,18 +222,20 @@ def fetch(hdb: str | None, rdb: str | None, vprof: str | None, today: dt.date) -
     if vprof:
         host, _, port = vprof.rpartition(":")
         vp = vprofile.VprofSource(host, int(port))
-    rows = [build_row(d, i, info.get((d, i)), curves.get((d, i), []), vp) for d, i in ORDERS]
+    rows = [build_row(d, i, info.get((d, i)), curves.get((d, i), []), vp, vpcts.get((d, i), []))
+            for d, i in ORDERS]
     if vp is not None:
         vp.close()
     return rows
 
 
-def build_row(d: str, i: int, o: dict | None, curve: list, vp) -> dict:
+def build_row(d: str, i: int, o: dict | None, curve: list, vp, vpct_raw: list) -> dict:
     o = o or {}
     row = dict(date=d, id_target=i, sym=o.get("sym", ""), tag148=o.get("tag148"),
                start=to_hhmm(o["start"]) if o.get("start") is not None else None,
                end=to_hhmm(o["end"]) if o.get("end") is not None else None,
                size=o.get("size"), curve=curve, expected=None, profile_error=None)
+    row.update(vpct_curve(vpct_raw, o.get("size")))
     if vp is None:
         row["profile_error"] = "no --vprof given"
     elif not o:
@@ -227,13 +264,17 @@ def demo() -> list[dict]:
             pts.append([to_hhmm(m), cum])
         o = dict(sym="DEMO.KS", tag148=f"{rng.choice([0.2, 0.5, 1.0])},{rng.choice([0.5, 1, 2])}",
                  start=start, end=end, size=size, doopen=True, doclose=True)
-        rows.append(build_row(d, i, o, pts, vp))
+        # a front-loaded target: fraction of the window elapsed, bent upwards
+        a = rng.choice([0.6, 0.75, 0.9])
+        raw = [[to_hhmm(m), round(((m - start) / (end - start)) ** a, 4)]
+               for m in range(start, end + 1, 5)]
+        rows.append(build_row(d, i, o, pts, vp, raw))
     return rows
 
 
 def write_html(rows: list[dict], out: Path, title: str) -> Path:
     tpl = (Path(__file__).with_name("template.html")).read_text(encoding="utf-8")
-    if "__GENERATED__" not in tpl or "expected" not in tpl:
+    if "__GENERATED__" not in tpl or "vpct" not in tpl:
         sys.exit(f"{Path(__file__).with_name('template.html')} is an old template: git pull bazar")
     data = json.dumps(rows, separators=(",", ":"))
     stamp = dt.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
@@ -263,8 +304,9 @@ def main():
     out = write_html(rows, Path(a.out), title)
     missing = [f"{r['date']} {r['id_target']}" for r in rows if not r["curve"]]
     with_exp = sum(1 for r in rows if r["expected"])
+    with_vpct = sum(1 for r in rows if r["vpct"])
     print(f"wrote {out}: {len(rows)} orders, {len(rows) - len(missing)} with a done curve, "
-          f"{with_exp} with an expected (profile) curve")
+          f"{with_exp} with an expected (profile) curve, {with_vpct} with a VPCT curve")
     if with_exp < len(rows):
         # why the volume profile is missing, most common reason first
         reasons: dict[str, int] = {}
