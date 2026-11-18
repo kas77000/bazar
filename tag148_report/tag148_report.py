@@ -231,10 +231,16 @@ def demo() -> list[dict]:
     return rows
 
 
-def write_html(rows: list[dict], out: Path, title: str) -> None:
+def write_html(rows: list[dict], out: Path, title: str) -> Path:
     tpl = (Path(__file__).with_name("template.html")).read_text(encoding="utf-8")
+    if "__GENERATED__" not in tpl or "expected" not in tpl:
+        sys.exit(f"{Path(__file__).with_name('template.html')} is an old template: git pull bazar")
     data = json.dumps(rows, separators=(",", ":"))
-    out.write_text(tpl.replace("__TITLE__", title).replace("__DATA__", data), encoding="utf-8")
+    stamp = dt.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    out = out.resolve()
+    out.write_text(tpl.replace("__TITLE__", title).replace("__GENERATED__", stamp)
+                   .replace("__DATA__", data), encoding="utf-8")
+    return out
 
 
 def main():
@@ -246,6 +252,7 @@ def main():
                     help="the date whose orders are read from the RDB (default: today)")
     ap.add_argument("--demo", action="store_true", help="fake data, no kdb")
     ap.add_argument("--out", default=str(Path(__file__).with_name("tag148_report.html")))
+    ap.add_argument("--no-open", action="store_true", help="do not open the page in the browser")
     a = ap.parse_args()
     if a.demo:
         rows, title = demo(), "Tag 148 orders (DEMO DATA)"
@@ -253,10 +260,10 @@ def main():
         rows, title = fetch(a.hdb, a.rdb, a.vprof, a.today), "Tag 148 orders"
     else:
         sys.exit("give --hdb HOST:PORT and --rdb HOST:PORT (today's orders), or --demo")
-    write_html(rows, Path(a.out), title)
+    out = write_html(rows, Path(a.out), title)
     missing = [f"{r['date']} {r['id_target']}" for r in rows if not r["curve"]]
     with_exp = sum(1 for r in rows if r["expected"])
-    print(f"wrote {a.out}: {len(rows)} orders, {len(rows) - len(missing)} with a done curve, "
+    print(f"wrote {out}: {len(rows)} orders, {len(rows) - len(missing)} with a done curve, "
           f"{with_exp} with an expected (profile) curve")
     if with_exp < len(rows):
         # why the volume profile is missing, most common reason first
@@ -269,6 +276,9 @@ def main():
             print(f"    {n:3d} x {why}")
         if "no --vprof given" in reasons:
             print("  -> add --vprof VPROF_HOST:PORT to draw the volume profile")
+    if not a.no_open:
+        import webbrowser
+        webbrowser.open(out.as_uri())
     if missing:
         print("  no workorder rows for:", ", ".join(missing))
 
