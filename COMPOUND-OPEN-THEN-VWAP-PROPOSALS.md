@@ -55,9 +55,38 @@ If the client sets `218`, `LOR` or `155` on the parent order, add `237=218,LOR,1
 ### Things to know
 
 - **In logs, leg 1 shows as VWAP, not SMOO.** It behaves like an SMOO in the auction, but its algo is VWAP.
-- **Don't put `217` directly on the parent.** Keep it inside leg 1. If the parent has `217`, leg 1 is turned into a real SMOO (`relaySmartOpenOrder`). It should still work, but it adds an extra step.
+- **`217` must stay inside leg 1.** You can also put it on the parent (see the variant below), but leg 1 always needs it.
 - **Switch check is per cycle.** The switch is checked once per cycle, so leg 1 keeps whatever it fills before the check (the auction fill, or one child order in continuous). That's expected.
 - **Stale curve without an auction fill.** If the auction doesn't fill, the slice up to the first fill is traded on leg 1's original curve. That's one child order at most.
+
+### Variant: `217` on the parent as well
+
+This is for when the client (or IT) also puts `217` on the parent order:
+
+```
+9001=COMPOUND;9012=139=1^217=1;9060=0_1=VWAP^217=1^283=2,0.01_1=VWAP^15=1
+```
+
+`217` can also come as a tag the client sets on the parent instead of inside `9012`. The result is the same.
+
+**What changes:** before the first leg is sent, the compound checks the parent (`FlexOrderStream.relaySmartOpenOrder`). If the parent has `217` and the stock isn't open yet, leg 1 is turned into a **real SMOO**, even though it is written `1=VWAP`. The parent itself doesn't become a smart-open order, because its relay is already COMPOUND (`Parameters.setSmartOpenRelay`).
+
+**Behaviour:**
+
+1. **Before the open:** leg 1 runs as an **SMOO** for the full quantity. It waits for the real open, so a late open is handled.
+2. **At the open:** the SMOO closes itself, whether or not it got a fill.
+3. **Auction filled:** the fill is above 0.01%, so leg 2 starts as a new VWAP. This is the same as the main version.
+4. **Auction did not fill:** the fill is still 0%, so the compound sends leg 1 **again**, this time as a VWAP. It is sent after the open, so its size is capped at the 0.01% threshold, rounded up to about **one lot**. When that lot fills, leg 2 starts as a new VWAP.
+
+So the only difference is an **extra one-lot VWAP sub-order** when the auction gets no fill (SMOO → one-lot VWAP → VWAP). It doesn't get stuck. The upside is that leg 1 shows as **SMOO** in the logs and the `compoundalgo` table.
+
+| | Main version (`217` in leg 1 only) | Variant (`217` on parent and in leg 1) |
+|---|---|---|
+| Leg 1 before the open | VWAP running the auction logic | Real SMOO |
+| Auction filled | → leg 2 VWAP | → leg 2 VWAP |
+| No auction fill | Leg 1 VWAP continues until its first fill → leg 2 VWAP | One-lot VWAP → leg 2 VWAP |
+
+> **Never put `217` on the parent only.** If leg 1 doesn't have it (directly or through `237`), leg 1 is sent before the open as a plain VWAP capped at about one lot. There is no auction participation.
 
 ---
 
