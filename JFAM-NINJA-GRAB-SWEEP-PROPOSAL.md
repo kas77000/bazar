@@ -54,6 +54,30 @@ In a fragmented market, the take goes to **one** TAKE venue, picked by weight (`
 select id, fixid, aggression, tradable_code, weight from f_venues[] where aggression=`TAKE, tradable_code in `JP`AU`IN`KS
 ```
 
+### SWEEP venue vs TAKE venue: the AI treats them the same
+
+Both options send **one order to one venue row**. The AI never splits an order across exchanges itself.
+
+| | TAKE venue | SWEEP venue |
+|---|---|---|
+| Order type, price, size | same: DAY limit at the client limit, all remaining shares, cancelled after 248 | same |
+| Counts as a take level | yes (`AggressionLevel.java:92-104`) | yes (`AggressionLevel.java:92-104`) |
+| Venues per take | one row, picked by weight | one row, picked by weight (`TakeWorker.java:560-566`) |
+| **What is different** | the **destination** (`fixid`): usually one exchange, sometimes a router | the **destination** (`fixid`): meant to be the broker's smart order router |
+
+**The sweep across venues is done by the broker's router, not by the AI.** The code says so for `SW`: `grab_mode = 4; // SOR/ABOVE make decision on SWEEP` (`Parameters.java:11875`).
+
+So, per fragmented market:
+
+| The market's TAKE venue routes to... | Result with Option B | What to do |
+|---|---|---|
+| the broker's **smart order router** | full sweep across venues | nothing: Option B is enough, no SWEEP row needed |
+| **one exchange** directly | that exchange only (the caveat above) | either **add a SWEEP row** pointing to the router (Option A: only JFAM grabs use the router; NINJA's normal takes stay direct), or **change the TAKE row's `fixid`** to the router (simpler, but every algo's takes in that market then go through the router) |
+
+**Several SWEEP venues** (for example two brokers' routers) only spread flow or give a backup: each take still goes to one of them, picked by weight. Quirk: if the market has exactly one TAKE venue, the first SWEEP venue is always used and the weights are ignored (`TakeWorker.java:562-563`).
+
+**Start by running the TAKE-routing query above.** If JP, AU, IN and KS already route to a smart router, Option B covers every market and Option A can be dropped.
+
 ### What is required to use the SWEEP venue (Option A) in a fragmented market
 
 Only needed for a market whose TAKE venue is a **direct exchange route**. Steps, in order:
