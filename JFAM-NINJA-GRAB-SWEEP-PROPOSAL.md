@@ -12,7 +12,7 @@
 
 | | **Option A: sweep venue** | **Option B: normal take venue** |
 |---|---|---|
-| Markets | **Fragmented**: JP, AU, IN (and KS once a Nextrade SWEEP venue exists) | **Single exchange**: all others |
+| Markets | **Fragmented**: JP, AU, IN, KS, **once their SWEEP venues exist (none today)** | **All markets for now**; single-exchange markets permanently |
 | Tag 156 added | `<limit>,SW,<order size>,1` | `<limit>,1,0,1` |
 | Where the take goes | the SWEEP venue: a router that takes every venue up to the limit | the market's normal take venue: one exchange, which holds the whole book |
 | Venue setup | **needs a SWEEP row in the venue table** (section 5) | none |
@@ -110,9 +110,11 @@ Add at the **end** of `config/ai.fixmsg.properties`. Every matching rule is appl
 ```
 #JFAM NINJA: sweep everything up to the limit as soon as the market reaches it (156 GRAB + take settings)
 #Option A, fragmented markets with a SWEEP venue: grab via the sweep venue, gate/size = order size
-9012=156=<js>"" + _param.price() + ",SW," + _param.size() + ",1"</js>^1784=1^1785=<js>"" + _param.size()</js>^248=1^290=2,C,1000 :: algorithm=NINJA, basket~.*JFAM.*, compositeExchangeCode=JP^AU^IN, <js> _param.price() > 0 </js>, tag9012(156)=null
-#Option B, single-exchange markets: grab via the normal take venue, no quote-size gate, all remaining shares
-9012=156=<js>"" + _param.price() + ",1,0,1"</js>^1784=1^1785=<js>"" + _param.size()</js>^248=1^290=2,C,1000 :: algorithm=NINJA, basket~.*JFAM.*, compositeExchangeCode!=JP^AU^IN, <js> _param.price() > 0 </js>, tag9012(156)=null
+#DISABLED: no SWEEP venue exists yet on the reference kdb. Uncomment and list the markets once their SWEEP rows are live.
+#9012=156=<js>"" + _param.price() + ",SW," + _param.size() + ",1"</js>^1784=1^1785=<js>"" + _param.size()</js>^248=1^290=2,C,1000 :: algorithm=NINJA, basket~.*JFAM.*, compositeExchangeCode=JP^AU^IN, <js> _param.price() > 0 </js>, tag9012(156)=null
+#Option B, all markets for now (single-exchange markets permanently): grab via the normal take venue, no quote-size gate, all remaining shares
+#When Option A is enabled, add compositeExchangeCode!=<Option A markets> to this rule.
+9012=156=<js>"" + _param.price() + ",1,0,1"</js>^1784=1^1785=<js>"" + _param.size()</js>^248=1^290=2,C,1000 :: algorithm=NINJA, basket~.*JFAM.*, <js> _param.price() > 0 </js>, tag9012(156)=null
 ```
 
 **How the conditions work:**
@@ -135,6 +137,19 @@ Add at the **end** of `config/ai.fixmsg.properties`. Every matching rule is appl
 ---
 
 ## 5. Option A only: setting up a SWEEP venue
+
+> **Status (checked):** there are **no SWEEP rows** today, on the reference kdb or the orders kdb. Option A is therefore disabled in section 4, and **Option B is used for every market**. In a fragmented market, Option B only reaches the normal take venue (see the note below).
+
+**Where the table lives:**
+- The AI server reads venues from the **security-master / reference kdb**, `q_securitymaster_port: 17043` in `config/ai.server.properties:30` (17043 is the AP port; scripts in the repo reach it as `<host>:17043`, e.g. `kdb/client_ool_report.q:37`). The host comes from the production `ai.server.properties`.
+- That reference kdb process loads the on-disk reference tables from `$QRDBDIR/ref` at start-up (`kdb/ref.q:5`), which includes `venues`, then loads `blp_lib.q` with `f_venues` / `d_venues` (`kdb/ref.q:7`).
+- So a new row must be **written to the `venues` table in `$QRDBDIR/ref`** (so it survives a restart), then the reference kdb reloaded, then the AI server restarted.
+
+**Option B in a fragmented market:** the take goes to one TAKE venue (picked by weight, `TakeWorker.java:552-558`). If that venue's `fixid` is the broker's smart order router, the router may still reach every venue up to the limit. Check what the market's TAKE rows route to:
+
+```q
+select id, fixid, aggression, tradable_code, weight from f_venues[] where aggression=`TAKE, tradable_code in `JP`AU`IN`KS
+```
 
 Venues are loaded from kdb, not from a properties file:
 
