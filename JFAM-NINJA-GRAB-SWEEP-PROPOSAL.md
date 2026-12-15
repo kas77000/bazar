@@ -68,6 +68,11 @@ Code references:
 
 ## 4. `fixmsg.properties` rules
 
+> **The rules only apply when the order carries tag 156 with `SW` as its second field**, for example `156=25.40,SW,100P`.
+> They are triggered by `_param.grab_mode() == 4`, and the only thing that sets `grab_mode` to 4 is `SW` in tag 156 (`Parameters.java:11874`).
+> A JFAM NINJA order **without** 156, or with a different second field (e.g. `156=25.40,5X,100P` → grab_mode 1), is left untouched.
+> 156 must still be sent by the trader: the rules do not add it.
+
 Add at the **end** of `config/ai.fixmsg.properties`. Every matching rule is applied and the last one wins, so nothing below can overwrite these.
 
 ```
