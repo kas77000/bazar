@@ -142,8 +142,8 @@ Add at the **end** of `config/ai.fixmsg.properties`. Every matching rule is appl
 
 **Where the table lives:**
 - The AI server reads venues from the **security-master / reference kdb**, `q_securitymaster_port: 17043` in `config/ai.server.properties:30` (17043 is the AP port; scripts in the repo reach it as `<host>:17043`, e.g. `kdb/client_ool_report.q:37`). The host comes from the production `ai.server.properties`.
-- That reference kdb process loads the on-disk reference tables from `$QRDBDIR/ref` at start-up (`kdb/ref.q:5`), which includes `venues`, then loads `blp_lib.q` with `f_venues` / `d_venues` (`kdb/ref.q:7`).
-- So a new row must be **written to the `venues` table in `$QRDBDIR/ref`** (so it survives a restart), then the reference kdb reloaded, then the AI server restarted.
+- That reference kdb process loads the on-disk reference tables from `$QRDBDIR/ref` and `$QHDBDIR/ref` at start-up (`kdb/ref.q:4-5`), which includes `venues`, then loads `blp_lib.q` with `f_venues` / `d_venues` (`kdb/ref.q:6`).
+- So a new row must be **written to the `venues` table in `$QRDBDIR/ref` (or `$QHDBDIR/ref`, wherever the file actually is)** (so it survives a restart), then the reference kdb reloaded, then the AI server restarted.
 
 **Option B in a fragmented market:** the take goes to one TAKE venue (picked by weight, `TakeWorker.java:552-558`). If that venue's `fixid` is the broker's smart order router, the router may still reach every venue up to the limit. Check what the market's TAKE rows route to:
 
