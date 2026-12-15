@@ -26,6 +26,51 @@
 
 ---
 
+## 1b. Fragmented markets: the caveat today, and what the SWEEP venue fixes
+
+### The caveat with the normal take venue (Option B, today)
+
+In a fragmented market, the take goes to **one** TAKE venue, picked by weight (`TakeWorker.java:552-558`). It sweeps **that venue's** book up to the limit. Liquidity at or inside the limit on the **other** venues is missed.
+
+**Example: Japan, buy 30,000 @ limit 25.40**
+
+| Venue | Offers at or inside 25.40 |
+|---|---|
+| TSE | 20,000 (levels from 25.36 to 25.40) |
+| Cboe Japan | 8,000 @ 25.38 |
+| Japannext | 2,000 @ 25.39 |
+| **Whole market** | **30,000** |
+
+| | Option B (normal TAKE venue = TSE direct) | Option A (SWEEP venue = smart router) |
+|---|---|---|
+| Take sent | 30,000 @ 25.40 to TSE | 30,000 @ 25.40 to the router |
+| Filled | **20,000** (TSE only) | **30,000** (all three venues) |
+| Left on other venues | 8,000 on Cboe Japan, 2,000 on Japannext | nothing |
+| What happens next | The unfilled 10,000 rests on TSE at 25.40 for ~1 s, then is cancelled (248). The grab re-arms because the market still shows offers inside 25.40, but the next take goes to a TAKE venue picked by weight again: it may hit TSE, find nothing, and be cancelled after ~1 s. | Done. |
+
+**When the caveat does not apply:** if the market's TAKE venue routes to the **broker's smart order router** (its `fixid`), the router splits the order across venues itself, and Option B already gives the full sweep. Check with:
+
+```q
+select id, fixid, aggression, tradable_code, weight from f_venues[] where aggression=`TAKE, tradable_code in `JP`AU`IN`KS
+```
+
+### What is required to use the SWEEP venue (Option A) in a fragmented market
+
+Only needed for a market whose TAKE venue is a **direct exchange route**. Steps, in order:
+
+| # | Step | Who | Detail |
+|---|---|---|---|
+| 1 | **Get a sweep route** | Broker / connectivity team | A FIX destination (`fixid`) that takes every venue at or inside the limit price for that market (smart order router in sweep mode). Confirm it accepts a DAY limit order and sweeps immediately. |
+| 2 | **Add a SWEEP row to the `venues` table** | kdb / reference data team | Copy the market's TAKE row and set `aggression` = `SWEEP`, a new `id`, the `fixid` from step 1, `removed` = false, `sbroker` empty or `AB`, `weight` > 0, no `maxsize` limit. Write it to the on-disk table so it survives a restart (section 5). |
+| 3 | **Reload the reference kdb, restart the AI server** | Support | Venue lists are built once at start-up (`ExchangeMaster.java:231`). |
+| 4 | **Check the server loaded it** | Support | Start-up log line `SWEEP: <venue ids>` lists the new venue. |
+| 5 | **Turn on Option A for that market** | Config owner | In `ai.fixmsg.properties`: uncomment the Option A rule and list the market in `compositeExchangeCode=...`; add `compositeExchangeCode!=<same markets>` to the Option B rule (section 4). |
+| 6 | **Test one order** | Desk / support | Section 7, including check 4 (the sweep venue is found, no `no SWEEP venue` in the log). |
+
+**Order matters:** steps 1-4 must be done **before** step 5. With Option A on and no SWEEP venue, a market with one TAKE venue throws an error and never grabs (`TakeWorker.java:562-563`).
+
+---
+
 ## 2. Tags the rules add
 
 ### Tag 156: GRAB
