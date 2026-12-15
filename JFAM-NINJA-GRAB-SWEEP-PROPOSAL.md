@@ -2,7 +2,7 @@
 
 **Goal:** for NINJA orders in any basket whose name contains `JFAM`, take **100% of the liquidity available up to the client limit, in one aggressive take**, with **no code change**: only order tags, `fixmsg.properties` rules, and (for fragmented markets) one venue-table row.
 
-**Status:** proposal, checked against the code (section 8). Not yet in `config/ai.fixmsg.properties`. Test on one order first (section 7).
+**Status:** proposal, checked against the code (section 8), including `Statics.checkGrabChance` from screenshots. Not yet in `config/ai.fixmsg.properties`. Test on one order first (section 7).
 
 ---
 
@@ -11,7 +11,7 @@
 | | **Option A: sweep venue** | **Option B: normal take venue** |
 |---|---|---|
 | For | **Fragmented** markets (several lit venues) | **Single-exchange** markets |
-| Tag 156 | `<limit>,SW,0,1` | `<limit>,0,0,1` |
+| Tag 156 | `<limit>,SW,<order size>,1` | `<limit>,1,0,1` |
 | Where the take goes | the SWEEP venue: a router that takes every venue up to the limit | the market's normal take venue: one exchange, which holds the whole book |
 | Venue setup | **needs a SWEEP row in the venue table** (section 5) | none |
 | grab_mode | 4 | 1 |
@@ -30,11 +30,15 @@ Which option for which market: section 6.
 |---|---|---|
 | Algo | `NINJA` | `NINJA` |
 | Limit price | client limit, e.g. `25.40` | client limit, e.g. `25.40` |
-| Tag 156 | `156=25.40,SW,0,1` | `156=25.40,0,0,1` |
+| Tag 156 (order of 50,000) | `156=25.40,SW,50000,1` | `156=25.40,1,0,1` |
 
 The rules in section 4 add everything else automatically for JFAM + NINJA.
 
-> **Do not use `100P`.** In both options the third field is read as a **number of shares**. `100P` becomes `1.0`, which is **1 share** (`Parameters.java:11864-11874`, `CandidateProcessor.java:3492-3494`). Use `0`, which means "all remaining shares".
+> **Do not use `100P`.** In both options the third field is read as a **number of shares**. `100P` becomes `1.0`, which is **1 share** (`Parameters.java:11864-11874`, `CandidateProcessor.java:3492-3494`).
+
+> **Why the values differ between A and B** (from `Statics.checkGrabChance`, lines 2163-2270). The grab only fires if `qsize >= min(leftover, grab_qs)` (line 2247). In both options `grab_qs` falls back to `grab_quote_size_default` = **5000** (`AlgoConfig.java:3632`) unless the second field gives a number.
+> - **Option A:** `qsize` is the **third field** (line 2165). With `0` it is 0 and the grab **never fires**. Use the **order size**: it clears the gate, and the grab size becomes all remaining shares (lines 2260-2263; `CandidateProcessor.java:3492-3494`).
+> - **Option B:** `qsize` is the size shown at the best price (line 2236). With a second field of `0`, the grab only fires if at least min(leftover, 5000) shares show at the best price. A second field of `1` sets `grab_qs = 1`: **no size gate**. The third field `0` means all remaining shares (lines 2256-2258).
 
 ---
 
@@ -45,8 +49,8 @@ The rules in section 4 add everything else automatically for JFAM + NINJA.
 | Field | Option A | Option B | Meaning |
 |---|---|---|---|
 | 1. Trigger price | `<limit>` | `<limit>` | The grab fires once the market is at or inside this price. Use the client limit. |
-| 2. Quote size / mode | `SW` | `0` | `SW` = send to the **sweep** venue (grab_mode 4). `0` = plain grab to the normal take venue (grab_mode 1), with no quote-size setting of its own. |
-| 3. Shares | `0` | `0` | `0` = **all remaining shares** (`CandidateProcessor.java:3494`). |
+| 2. Quote size / mode | `SW` | `1` | `SW` = send to the **sweep** venue (grab_mode 4). `1` = plain grab to the normal take venue (grab_mode 1), firing with as little as 1 share shown at the best price. |
+| 3. Shares | order size | `0` | Option A: the order size, which is both the trigger gate and the grab size (`Statics.checkGrabChance` line 2165). Option B: `0` = **all remaining shares** (`CandidateProcessor.java:3494`). |
 | 4. Aggression | `1` | `1` | Grab price = trigger price. The default `0` would price the grab at the **best ask only** (`CandidateProcessor.java:3591`). |
 
 ### Tags added by the rules (both options)
@@ -61,7 +65,7 @@ The rules in section 4 add everything else automatically for JFAM + NINJA.
 
 ### Example behaviour
 
-**Order:** JFAM basket, NINJA, **buy 50,000 @ limit 25.40**
+**Order:** JFAM basket, NINJA, **buy 50,000 @ limit 25.40**, with `156=25.40,SW,50000,1` (Option A) or `156=25.40,1,0,1` (Option B)
 
 **Ask side of the book:**
 
@@ -76,7 +80,7 @@ The rules in section 4 add everything else automatically for JFAM + NINJA.
 **What happens:**
 
 1. The rules add `1785=50000^1784=1^248=1`.
-2. Best ask (25.36) is at or inside 25.40, so **the grab triggers**.
+2. Best ask (25.36) is at or inside 25.40, and the size gate is cleared (Option A: 50,000 ≥ min(50,000, 5,000); Option B: 8,000 ≥ 1), so **the grab triggers**.
 3. Grab size = all remaining = 50,000. Grab price = 25.40.
 4. One take order is sent: **50,000 @ 25.40**, to the SWEEP venue (Option A) or to the exchange (Option B).
 5. It takes every level up to 25.40: 8,000 + 12,000 + 10,000 + 5,000 = **35,000 filled**.
@@ -94,17 +98,17 @@ In Option A the book above is the whole market across venues. In Option B it is 
 
 > **The rules only apply when the order carries tag 156 in one of the two forms above.**
 > - Option A is recognised by `grab_mode() == 4`, set only by `SW` in tag 156 (`Parameters.java:11874`).
-> - Option B is recognised by `grab_mode() == 1` **and** a second field of exactly `0`, so other JFAM NINJA grabs (for example `156=25.40,5X,...`) are left untouched.
+> - Option B is recognised by `grab_mode() == 1` **and** a second field of exactly `1`, so other JFAM NINJA grabs (for example `156=25.40,5X,...`) are left untouched.
 > - 156 must still be sent by the trader: the rules do not add it.
 
 Add at the **end** of `config/ai.fixmsg.properties`. Every matching rule is applied and the last one wins, so nothing below can overwrite these.
 
 ```
-#JFAM NINJA GRAB take to limit. Option A: 156=<limit>,SW,0,1  Option B: 156=<limit>,0,0,1
+#JFAM NINJA GRAB take to limit. Option A: 156=<limit>,SW,<order size>,1  Option B: 156=<limit>,1,0,1
 #Adds: cap = order size, take at client limit, cancel leftovers fast
-9012=1785=<js>"" + _param.size() </js> :: algorithm=NINJA, basket~.*JFAM.*, <js> _param.grab_mode() == 4 || (_param.grab_mode() == 1 && "0".equals(_param.grab_quotesize_str())) </js>, tag9012(1785)=null
-9012=1784=1 :: algorithm=NINJA, basket~.*JFAM.*, <js> _param.grab_mode() == 4 || (_param.grab_mode() == 1 && "0".equals(_param.grab_quotesize_str())) </js>, tag9012(1784)=null
-9012=248=1 :: algorithm=NINJA, basket~.*JFAM.*, <js> _param.grab_mode() == 4 || (_param.grab_mode() == 1 && "0".equals(_param.grab_quotesize_str())) </js>, tag9012(248)=null
+9012=1785=<js>"" + _param.size() </js> :: algorithm=NINJA, basket~.*JFAM.*, <js> _param.grab_mode() == 4 || (_param.grab_mode() == 1 && "1".equals(_param.grab_quotesize_str())) </js>, tag9012(1785)=null
+9012=1784=1 :: algorithm=NINJA, basket~.*JFAM.*, <js> _param.grab_mode() == 4 || (_param.grab_mode() == 1 && "1".equals(_param.grab_quotesize_str())) </js>, tag9012(1784)=null
+9012=248=1 :: algorithm=NINJA, basket~.*JFAM.*, <js> _param.grab_mode() == 4 || (_param.grab_mode() == 1 && "1".equals(_param.grab_quotesize_str())) </js>, tag9012(248)=null
 ```
 
 **How the conditions work:**
@@ -114,7 +118,7 @@ Add at the **end** of `config/ai.fixmsg.properties`. Every matching rule is appl
 | `algorithm=NINJA` | NINJA only (not ICENINJA). Use `NINJA^ICENINJA` to include both. |
 | `basket~.*JFAM.*` | Basket name **contains** `JFAM` (e.g. `JFAM`, `JFAM_20261215`, `XJFAM1`). Write `.*JFAM.*`, not `JFAM*`. |
 | `_param.grab_mode() == 4` | Option A: the order came with `156=...,SW,...`. |
-| `_param.grab_mode() == 1 && "0".equals(_param.grab_quotesize_str())` | Option B: the order came with `156=...,0,...`. `grab_quotesize_str()` is the trimmed, upper-case second field (`Parameters.java:11854`, `15577`). |
+| `_param.grab_mode() == 1 && "1".equals(_param.grab_quotesize_str())` | Option B: the order came with `156=...,1,...`. `grab_quotesize_str()` is the trimmed, upper-case second field (`Parameters.java:11854`, `15577`). |
 | `tag9012(X)=null` | Only if the trader did not already send that tag, so a manual value wins. |
 
 The cheap conditions come first, so the JavaScript only runs for JFAM + NINJA orders.
@@ -181,10 +185,10 @@ Run one test per option, and one per market where Option A is used.
 2. **Option A, sweep venue found:** the log must **not** show `no SWEEP venue for <order>`, and `<exchangesByAggression> ... SWEEP, returns` must list the venue.
 3. **Grab size:** the `<before issuing grab goal:` log line shows `size:` equal to the remaining shares, not 1.
 4. **Grab price:** the `<calcGrabPrice>` log line shows `grab_price:` equal to the limit.
-5. **Grab fired at all:** the grab trigger check (`Statics.checkGrabChance`) is **not in this repo**. It may need enough size shown at the best price (`grab_qs`, which falls back to `grab_quote_size_default` for both `SW` and `0`). Watch for the `GrabPriceReached` alert.
+5. **Grab fired:** the `checkGrabChance:` log line shows `price_limit` = the limit, and the `<checkGrabChance>:` line shows `sendsize:` = leftover. Watch for the `GrabPriceReached` alert. If it never fires, check the order is not passive-only (`passive_only_notake`) and not in the 335=1 start-up buffer (`coda_mode`), both of which block the grab (`Statics.checkGrabChance` lines 2130, 2140-2146).
 6. **Size not cut:** no `createWorkOrder(size_over_limit)` in the log. One further size check (`VenuePacker.computeValidOrderSize`) is not in this repo.
 7. **Grab price accepted:** the order is not rejected with `INVALIDGRAB` (grab price too far from the reference price, beyond `grab_price_range` bps).
-8. **`0` shares works end to end:** the code that marks a grab as done is not in this repo. Check the grab is not marked done before it sends. If it is, put the order size in the third field instead of `0`.
+8. **Grab not marked done too early:** the code that marks a grab as done is not in this repo. Check the grab is not marked done before it sends. For Option B, if it is, put the order size in the third field instead of `0`.
 9. **Leftover handling:** what NINJA does with the unfilled shares after the grab.
 10. **Amends:** if traders change the order size, check that 1785 follows the new size.
 11. **Production rules source:** production may also load rules from Q (`fixmsg_table`). Make sure the lines go into the source production actually reads.
@@ -199,14 +203,16 @@ Run one test per option, and one per market where Option A is used.
 | `_param.size()` is the order size when the rules run | Yes | set in the constructor, `Parameters.java:950-975` |
 | Rules can compute a value with `<js>` | Yes | `FixMsgConfig.java:150-164`; existing use at `ai.fixmsg.properties:622` |
 | `SW` → grab_mode 4 → sweep venue set up and used | Yes | `Parameters.java:11874`, `ConcertStrategy.java:1008`, `TakeWorker.java:740` |
-| Second field `0` → grab_mode 1 → normal take venue | Yes | `Parameters.java:11864-11871`, `TakeWorker.java:743-744` |
+| Second field `1` → grab_mode 1 → normal take venue | Yes | `Parameters.java:11864-11871`, `TakeWorker.java:743-744` |
 | No SWEEP venue + one take venue → error; several → one random venue | Yes | `TakeWorker.java:560-566` |
 | SWEEP venues come from the kdb venue table, built at start-up, no fallback level | Yes | `ExchangeMaster.java:231`, `398`, `997-1023`; `AggressionLevel.java:55`; `kdb/blp_lib.q:185` |
-| Third field `0` = all remaining shares; `100P` = 1 share | Yes | `CandidateProcessor.java:3492-3494` |
+| Third field: share count; `0` = all remaining in mode 1; `100P` = 1 share | Yes | `CandidateProcessor.java:3492-3494`, `Statics.checkGrabChance` 2256-2261 |
 | Fourth field `1` = grab priced at the trigger price | Yes | `CandidateProcessor.java:3591` |
 | 1784 prices the take at the client limit | Yes | `ConcertStrategy.java:3534`, `AggressionLevel.java:92` |
 | 1785 is the per-order size cap | Yes | `ConcertStrategy.java:3490-3499` |
 | 248 sets the take's lifetime (IOC-type) | Yes | `AggressionLevel.java:98`, `ConcertStrategy.java:3507-3510` |
-| Grab trigger condition | **Not in repo** | `Statics.checkGrabChance` |
-| Grab "done" logic with `0` shares | **Not in repo** | order info class |
+| Grab trigger: price at or inside the limit, and `qsize >= min(leftover, grab_qs)`; `grab_qs` default 5000 | Yes (from screenshots of `Statics.java`) | `Statics.checkGrabChance` 2163-2166, 2236, 2243-2250; `AlgoConfig.java:3632` |
+| Option A: third field `0` never fires; order size fires with size = leftover | Yes (from screenshots) | `Statics.checkGrabChance` 2165, 2260-2270 |
+| Option B: second field `1` removes the 5000-share gate | Yes (from screenshots) | `FlexOrderStream.java:3865-3874`, `Statics.checkGrabChance` 2236, 2243 |
+| Grab "done" logic | **Not in repo** | order info class |
 | Final size validation | **Not in repo** | `VenuePacker.computeValidOrderSize` |
