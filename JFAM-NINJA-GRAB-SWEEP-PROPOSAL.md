@@ -49,7 +49,7 @@ Never use `100P` in the third field: it becomes `1.0`, which is **1 share**.
 |---|---|---|
 | **1784** | `1` | **Take at client limit.** The take order is priced at the client limit (`ConcertStrategy.java:3534`). SWEEP and TAKE both count as take levels (`AggressionLevel.java:92`). |
 | **1785** | order size | **Max child order size.** Used both when the take order is built (`ConcertStrategy.java:3490-3499`) and by the venue packer (`ConcertStrategy.java:378` → `VenuePacker.finalCheck` line 283). Set to the order's own size, so the take is never cut. |
-| **248** | `1` | **Take duration (seconds).** SWEEP and TAKE orders are IOC-type (`AggressionLevel.java:98`), so their lifetime is set to 248 (`ConcertStrategy.java:3507-3510`): anything unfilled is cancelled after ~1 second. |
+| **248** | `1` | **Take duration (seconds).** Take orders are sent as **DAY** limit orders (`FlexLayer.java:1504-1519`; no IOC is sent anywhere in the code). Their lifetime is set to 248 because SWEEP and TAKE are take levels (`AggressionLevel.java:98`, `ConcertStrategy.java:3507-3510`), and the AI cancels whatever is unfilled when it expires. Default without 248: 2 seconds (`Parameters.java:16877-16880`). So any unfilled part **rests on the book at the limit for about 1 second**, unless the venue's route is itself IOC. |
 | **290** | `2,C,1000` | **Grab price check.** Fields: risk mode, reference-price mode (`C`, the server default), allowed range in bps. Without it the range is **100 bps** (`AlgoConfig.java:3214`): if the limit is more than 1% through the last price, the **whole order is rejected** with `INVALIDGRAB` (`ABSStrategy.java:1102-1127`). `1000` allows a limit up to 10% through the last price. |
 
 ---
@@ -211,6 +211,24 @@ Dark pools and broker crossing exist in several markets (for example HK, JP and 
 
 ---
 
+## 6b. Known limits of this approach
+
+Checked in the code. None of them needs a code change; they are things to know.
+
+| Limit | What happens | Where |
+|---|---|---|
+| **Unfilled part rests ~1 s** | Takes are DAY orders cancelled by the AI after 248, not exchange IOCs. For about 1 second the leftover is visible at the limit. | `FlexLayer.java:1504-1519` |
+| **Fragmented markets on Option B** | The take reaches one TAKE venue only. Full sweep only if that venue's route is a smart router (section 5). | `TakeWorker.java:552-558` |
+| **Short sells under a tick rule** | No take at all, so no grab fill. | `ABSStrategy.java:1388` |
+| **Stock at its price limit** | No take. | `ABSStrategy.java:1392-1394` |
+| **Auctions** | The grab only runs in the continuous session (`isIntraday`). | `CandidateProcessor.java:3451-3452` |
+| **Passive-only orders, 335=1 start-up buffer** | The grab is blocked. | `Statics.checkGrabChance` 2130, 2140-2146 |
+| **End of order life** | Once the order's last goal is issued, new grab goals are ignored. | `ConcertStrategy.java:4568-4572` |
+| **Amended limit** | 156 is read once, so the trigger keeps the original limit. A tighter new limit still wins (the trigger is capped by the current limit); a looser one is not picked up. | `Parameters.java:11845`, `Statics.checkGrabChance` 2159 |
+| **A brief wait on the first grab** | If NINJA has orders resting, the grab first cancels them, then takes on the next cycle. | `CandidateProcessor.java:3618-3621`, `TakeWorker.java:714-718` |
+
+---
+
 ## 7. Before go-live: checks on one test order
 
 Run one test per option, and one per market where Option A is used.
@@ -223,7 +241,7 @@ Run one test per option, and one per market where Option A is used.
 6. **Grab size and price:** the `<before issuing grab goal:` line shows `size:` = remaining shares, and `<calcGrabPrice>` shows `grab_price:` = the limit.
 7. **Size not cut:** no `createWorkOrder(size_over_limit)` in the log, and the child order size equals the grab size.
 8. **Grab re-arms:** after a partial fill, the next offer at or inside the limit triggers a new take (`<before issuing new grab goal:` in the log). The log must **not** show `grab cap reached:` before the order is filled.
-9. **Many small takes:** because the grab re-arms, an order whose limit keeps getting touched sends one IOC per touch. If that is too many orders, add the throttle in section 3b.
+9. **Many small takes:** because the grab re-arms, an order whose limit keeps getting touched sends one take order per touch. If that is too many orders, add the throttle in section 3b.
 10. **Amends:** if traders change the order size or limit, check what happens to 156 and 1785. 156 is only read once, so an amended limit does **not** move the grab trigger.
 11. **Production rules source:** production may also load rules from Q (`fixmsg_table`). Make sure the lines go into the source production actually reads.
 
@@ -248,6 +266,9 @@ Run one test per option, and one per market where Option A is used.
 | 1784 prices the take at the client limit | Yes | `ConcertStrategy.java:3534`, `AggressionLevel.java:92` |
 | 1785 caps the order in `createAndScheduleWorkOrder` and in the venue packer | Yes | `ConcertStrategy.java:378`, `3490-3499`; `VenuePacker.finalCheck` 283-287 (screenshots) |
 | Venue packer, one venue: size cut only by 1785, the venue's `maxsize`, a switched-off venue, or round-lot rounding when not the last slice | Yes (screenshots of `VenuePacker.java`) | `VenuePacker.computeValidOrderSize` 1081-1085, `finalCheck` 276-305 |
-| 248 sets the take's lifetime (IOC-type) | Yes | `AggressionLevel.java:98`, `ConcertStrategy.java:3507-3510` |
+| Takes are sent as DAY orders; 248 sets their lifetime, then the AI cancels the rest (default 2 s) | Yes | `FlexLayer.java:1504-1519`, `AggressionLevel.java:98`, `ConcertStrategy.java:3507-3510`, `Parameters.java:16877-16880` |
+| When a grab fires, NINJA's resting orders are cancelled to free the shares the grab needs | Yes | `CandidateProcessor.java:3618-3621` |
+| Grab goals are ignored once the order's last goal is issued, and before a relay sub-order's first slice time | Yes | `ConcertStrategy.java:4563-4572` |
+| No take while: short sell under a tick rule (`regSHO`), stock at its price limit, or limit out of the money | Yes | `ABSStrategy.java:1387-1394` |
 | Grab blocks NINJA's normal work while it can fire; grab only tried while not done and not sleeping | Yes | `CandidateProcessor.java:2236-2243`, `3453-3475` |
 | Grab "done" rule: with no 5th field (cap) in 156, the grab is never done and re-arms for the leftover | Yes (screenshot of `SysOrderInfo.java`) | `SysOrderInfo.set_grab_done()`, `grab_sleep()`; `FlexOrderStream.java:3814-3846` |
