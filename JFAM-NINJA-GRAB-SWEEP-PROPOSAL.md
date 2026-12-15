@@ -124,10 +124,18 @@ Add at the **end** of `config/ai.fixmsg.properties`. Every matching rule is appl
 Venues are loaded from kdb, not from a properties file:
 
 - The server reads `venue_table: f_venues[]` (`config/ai.server.properties:133`) from the security-master kdb (`ExchangeMaster.java:398`).
-- `f_venues` selects from `d_venues` where `sbroker` is empty or `AB` (`kdb/blp_lib.q:185-190`).
+- `f_venues` selects from `d_venues[today]` where `sbroker` is empty or `AB` (`kdb/blp_lib.q:185-190`).
+- `d_venues` selects from the **`venues` table** where `not removed` (`kdb/blp_lib.q:397-398`). **This is the table to edit.**
 - Each row's `aggression` column puts the venue in a level. The SWEEP list is every venue with `aggression = SWEEP` that trades the stock's market (`ExchangeMaster.java:997-1023`).
 
-**Add one row per fragmented market** to `d_venues`. Copy an existing TAKE row for that market, then change:
+**See what exists today** (security-master kdb):
+
+```q
+select id, fixid, aggression, tradable_code, weight from f_venues[] where aggression=`SWEEP
+select id, fixid, aggression, tradable_code from f_venues[] where aggression in `TAKE`SWEEP, tradable_code=`JP
+```
+
+**Add one row per fragmented market** to the `venues` table. Copy an existing TAKE row for that market, then change:
 
 | Column | Value |
 |---|---|
@@ -135,6 +143,7 @@ Venues are loaded from kdb, not from a properties file:
 | `fixid` | the FIX destination of the broker's sweep / smart-router route for that market |
 | `id` | a new venue id (for example the TAKE row's id with a `-SWEEP` suffix) |
 | `sbroker` | empty or `AB` (any other value is filtered out) |
+| `removed` | false |
 | `weight` | greater than 0 |
 | `tradable_code` | the market's exchange code (keep the TAKE row's value) |
 | `maxsize` (if the table has it) | empty / 0, or at least the largest order size: a venue max size cuts the take (`VenuePacker.finalCheck` lines 288-289) |
@@ -150,14 +159,14 @@ Venues are loaded from kdb, not from a properties file:
 
 ## 6. APAC markets: fragmented or not
 
-From general market structure knowledge (not from this code base). **Confirm against the venue table:** if a market has **more than one TAKE venue** in `d_venues`, treat it as fragmented.
+From general market structure knowledge (not from this code base). **Confirm against the venue table:** if a market has **more than one TAKE venue** in `f_venues[]`, treat it as fragmented.
 
 | Code | Market | Lit venues | Fragmented? | Option |
 |---|---|---|---|---|
 | **JP** | Japan | TSE + PTS (Japannext, Cboe Japan, ODX) | **Yes** | **A** |
 | **AU** | Australia | ASX + Cboe Australia | **Yes** | **A** |
 | **IN** | India | NSE (IS) + BSE (IB), most large stocks on both | **Yes** | **A**. An order routed to BSE cannot hit NSE offers (see AI3-APAC-MARKET-LIMITATIONS, IN-8) |
-| **KS** | Korea | KRX + Nextrade (ATS, live since March 2025) | **Yes**, if Nextrade is connected | **B** until a Nextrade SWEEP venue is in `d_venues`, then **A** |
+| **KS** | Korea | KRX + Nextrade (ATS, live since March 2025) | **Yes**, if Nextrade is connected | **B** until a Nextrade SWEEP venue is in the `venues` table, then **A** |
 | **HK** | Hong Kong | HKEX only (broker dark pools aside) | No | **B** |
 | **CH / C1 / C2** | China A-shares | SSE or SZSE, one per stock | No | **B** |
 | **TT** | Taiwan | TWSE or TPEx, one per stock | No | **B** |
@@ -210,4 +219,5 @@ Run one test per option, and one per market where Option A is used.
 | 1785 caps the order in `createAndScheduleWorkOrder` and in the venue packer | Yes | `ConcertStrategy.java:378`, `3490-3499`; `VenuePacker.finalCheck` 283-287 (screenshots) |
 | Venue packer, one venue: size cut only by 1785, the venue's `maxsize`, a switched-off venue, or round-lot rounding when not the last slice | Yes (screenshots of `VenuePacker.java`) | `VenuePacker.computeValidOrderSize` 1081-1085, `finalCheck` 276-305 |
 | 248 sets the take's lifetime (IOC-type) | Yes | `AggressionLevel.java:98`, `ConcertStrategy.java:3507-3510` |
-| Grab "done" logic | **Not in repo** | order info class |
+| Grab blocks NINJA's normal work while it can fire; grab only tried while not done and not sleeping | Yes | `CandidateProcessor.java:2236-2243`, `3453-3475` |
+| Grab "done" rule (`set_grab_done()`): decides whether the grab fires again for the leftover | **Not in repo** | order info class (`sorder.orderInfo()`) |
