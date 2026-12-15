@@ -4,7 +4,7 @@
 
 **Trader action:** none. The trader sends a normal NINJA limit order in a JFAM basket. The rules add every tag, including the GRAB tag 156.
 
-**Status:** proposal, checked against the code (section 8), including `Statics.checkGrabChance` and `VenuePacker.computeValidOrderSize` from screenshots. Not yet in `config/ai.fixmsg.properties`. Test on one order first (section 7).
+**Status:** proposal, checked against the code (section 8), including `Statics.checkGrabChance`, `VenuePacker.computeValidOrderSize` and `SysOrderInfo.set_grab_done` from screenshots. Not yet in `config/ai.fixmsg.properties`. Test on one order first (section 7).
 
 ---
 
@@ -80,7 +80,22 @@ Never use `100P` in the third field: it becomes `1.0`, which is **1 share**.
 5. It takes every level up to 25.40: 8,000 + 12,000 + 10,000 + 5,000 = **35,000 filled**.
 6. **25.41 is never touched**: it is above the limit.
 7. The unfilled 15,000 on that take is **cancelled after ~1 second** (tag 248).
-8. The remaining 15,000 stays on the NINJA order. *How NINJA works the leftover after the grab still needs to be checked in the test.*
+8. The remaining 15,000 stays on the order, and **the grab stays armed**: it is never marked done (section 3b). Each time an offer at or inside 25.40 appears again, a new take for the remaining shares is sent, until the order is filled. While a grab can fire, NINJA's normal work is blocked (`CandidateProcessor.java:2236-2243`).
+
+### 3b. When is the grab "done"?
+
+From `SysOrderInfo.set_grab_done()` (screenshot):
+
+```java
+int make = parameters().grab_cap_tmake() ? sysorder.makes() : this._make_grab;
+_grab_done = (_grab_cap_shares != 0) ? (make > 0 && make >= _grab_cap_shares) : false;
+```
+
+- `_grab_cap_shares` is only set when tag 156 has a **5th field** (the grab cap) (`FlexOrderStream.java:3814-3846`).
+- These rules send **no 5th field**, so the cap stays 0 and **the grab is never marked done**. It re-arms for the leftover until the order is filled. This is the "sniper" behaviour: every time liquidity shows at or inside the limit, it is taken.
+- `grab_sleep()` only pauses between grabs if a **6th field** (seconds) is set. Without it there is no pause.
+
+**Optional throttle:** to wait N seconds between grabs, add a 5th and 6th field, e.g. `...,1,100P,5`: cap = 100% of the order (done once the grab has filled the whole order), 5 seconds between grabs. Not used in the rules below.
 
 **If the market is above the limit** when the order arrives (best ask 25.50): no grab yet. NINJA works the order normally, and the grab fires the moment the best ask comes back to 25.40 or below.
 
@@ -192,8 +207,8 @@ Run one test per option, and one per market where Option A is used.
 5. **Grab fired:** the `checkGrabChance:` log line shows `price_limit` = the limit, and the `<checkGrabChance>:` line shows `sendsize:` = leftover. Watch for the `GrabPriceReached` alert. If it never fires, check the order is not passive-only (`passive_only_notake`) and not in the 335=1 start-up buffer (`coda_mode`), both of which block the grab (`Statics.checkGrabChance` lines 2130, 2140-2146).
 6. **Grab size and price:** the `<before issuing grab goal:` line shows `size:` = remaining shares, and `<calcGrabPrice>` shows `grab_price:` = the limit.
 7. **Size not cut:** no `createWorkOrder(size_over_limit)` in the log, and the child order size equals the grab size.
-8. **Grab not marked done too early:** the code that marks a grab as done is not in this repo. Check the grab is not marked done before it sends.
-9. **Leftover handling:** what NINJA does with the unfilled shares after the grab, and whether the grab fires again when the market comes back to the limit.
+8. **Grab re-arms:** after a partial fill, the next offer at or inside the limit triggers a new take (`<before issuing new grab goal:` in the log). The log must **not** show `grab cap reached:` before the order is filled.
+9. **Many small takes:** because the grab re-arms, an order whose limit keeps getting touched sends one IOC per touch. If that is too many orders, add the throttle in section 3b.
 10. **Amends:** if traders change the order size or limit, check what happens to 156 and 1785. 156 is only read once, so an amended limit does **not** move the grab trigger.
 11. **Production rules source:** production may also load rules from Q (`fixmsg_table`). Make sure the lines go into the source production actually reads.
 
@@ -220,4 +235,4 @@ Run one test per option, and one per market where Option A is used.
 | Venue packer, one venue: size cut only by 1785, the venue's `maxsize`, a switched-off venue, or round-lot rounding when not the last slice | Yes (screenshots of `VenuePacker.java`) | `VenuePacker.computeValidOrderSize` 1081-1085, `finalCheck` 276-305 |
 | 248 sets the take's lifetime (IOC-type) | Yes | `AggressionLevel.java:98`, `ConcertStrategy.java:3507-3510` |
 | Grab blocks NINJA's normal work while it can fire; grab only tried while not done and not sleeping | Yes | `CandidateProcessor.java:2236-2243`, `3453-3475` |
-| Grab "done" rule (`set_grab_done()`): decides whether the grab fires again for the leftover | **Not in repo** | order info class (`sorder.orderInfo()`) |
+| Grab "done" rule: with no 5th field (cap) in 156, the grab is never done and re-arms for the leftover | Yes (screenshot of `SysOrderInfo.java`) | `SysOrderInfo.set_grab_done()`, `grab_sleep()`; `FlexOrderStream.java:3814-3846` |
