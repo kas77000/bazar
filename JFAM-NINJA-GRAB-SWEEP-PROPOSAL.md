@@ -4,7 +4,7 @@
 
 **Trader action:** none. The trader sends a normal NINJA limit order in a JFAM basket. The rules add every tag, including the GRAB tag 156.
 
-**Status:** proposal, checked against the code (Part 4), including `Statics.checkGrabChance`, `VenuePacker.computeValidOrderSize` and `SysOrderInfo.set_grab_done` from screenshots. Not yet in `ai.fixmsg.properties`. Test on one order first.
+**Status:** proposal, checked against the code (Part 4), including `Statics.checkGrabChance`, `VenuePacker.computeValidOrderSize` and `SysOrderInfo.set_grab_done`. Not yet in `ai.fixmsg.properties`. Test on one order first.
 
 **Two options, described separately below:**
 
@@ -84,7 +84,7 @@ Why these values (`Statics.checkGrabChance`):
 
 ## B4. When is the grab "done"?
 
-From `SysOrderInfo.set_grab_done()` (screenshot):
+From `SysOrderInfo.set_grab_done()`:
 
 ```java
 _grab_done = (_grab_cap_shares != 0) ? (make > 0 && make >= _grab_cap_shares) : false;
@@ -373,18 +373,18 @@ Neither option reaches dark pools: both send to lit venues only.
 | Option B: field 2 `1` → grab_mode 1, `grab_qs = 1` → normal TAKE venue | Yes | `Parameters.java:11864-11871`, `FlexOrderStream.java:3865-3874`, `TakeWorker.java:743-744` |
 | Option B: field 3 `0` = all remaining shares | Yes | `Statics.checkGrabChance` 2256-2258; `CandidateProcessor.java:3492-3494` |
 | Option A: `SW` → grab_mode 4 → SWEEP venue set up and used | Yes | `Parameters.java:11874`, `ConcertStrategy.java:1008`, `TakeWorker.java:740` |
-| Option A: field 3 = order size fires with size = leftover; `0` never fires | Yes (screenshots) | `Statics.checkGrabChance` 2165, 2260-2270 |
+| Option A: field 3 = order size fires with size = leftover; `0` never fires | Yes | `Statics.checkGrabChance` 2165, 2260-2270 |
 | No SWEEP venue + one TAKE venue → error; several → one random venue | Yes | `TakeWorker.java:560-566` |
 | SWEEP venues come from the kdb venue table, built at start-up, no fallback level | Yes | `ExchangeMaster.java:231`, `398`, `997-1023`; `AggressionLevel.java:55`; `blp_lib.q:185` |
-| Grab trigger: price at or inside the limit, and `qsize >= min(leftover, grab_qs)`; default `grab_qs` 5000 | Yes (screenshots) | `Statics.checkGrabChance` 2163-2166, 2236, 2243-2250; `AlgoConfig.java:3632` |
+| Grab trigger: price at or inside the limit, and `qsize >= min(leftover, grab_qs)`; default `grab_qs` 5000 | Yes | `Statics.checkGrabChance` 2163-2166, 2236, 2243-2250; `AlgoConfig.java:3632` |
 | Field 4 `1` = take priced at the trigger price | Yes | `CandidateProcessor.java:3591` |
 | Grab price beyond `grab_price_range` (default 100 bps) rejects the order; 290 sets the range | Yes | `ABSStrategy.java:1102-1127`, `Parameters.java:3830-3838`, `AlgoConfig.java:3214-3218` |
 | 1784 prices the take at the client limit | Yes | `ConcertStrategy.java:3534`, `AggressionLevel.java:92` |
-| 1785 caps the order when built and in the venue packer | Yes | `ConcertStrategy.java:378`, `3490-3499`; `VenuePacker.finalCheck` 283-287 (screenshots) |
-| Venue packer, one venue: size cut only by 1785, the venue's `maxsize`, a switched-off venue, or round-lot rounding when not the last slice | Yes (screenshots) | `VenuePacker.computeValidOrderSize` 1081-1085, `finalCheck` 276-305 |
+| 1785 caps the order when built and in the venue packer | Yes | `ConcertStrategy.java:378`, `3490-3499`; `VenuePacker.finalCheck` 283-287 |
+| Venue packer, one venue: size cut only by 1785, the venue's `maxsize`, a switched-off venue, or round-lot rounding when not the last slice | Yes | `VenuePacker.computeValidOrderSize` 1081-1085, `finalCheck` 276-305 |
 | Takes are DAY orders; 248 sets their lifetime, then the AI cancels the rest | Yes | `FlexLayer.java:1504-1519`, `AggressionLevel.java:98`, `ConcertStrategy.java:3507-3510`, `Parameters.java:16877-16880` |
 | When a grab fires, NINJA's resting orders are cancelled to free the shares | Yes | `CandidateProcessor.java:3618-3621` |
 | Grab blocks NINJA's normal work while it can fire | Yes | `CandidateProcessor.java:2236-2243`, `3453-3475` |
-| With no 5th field in 156, the grab is never done and re-arms until filled | Yes (screenshot) | `SysOrderInfo.set_grab_done()`, `grab_sleep()`; `FlexOrderStream.java:3814-3846` |
+| With no 5th field in 156, the grab is never done and re-arms until filled | Yes | `SysOrderInfo.set_grab_done()`, `grab_sleep()`; `FlexOrderStream.java:3814-3846` |
 | Grab goals ignored after the order's last goal, and before a relay sub-order's first slice time | Yes | `ConcertStrategy.java:4563-4572` |
 | No take: short sell under a tick rule, stock at its price limit, limit out of the money | Yes | `ABSStrategy.java:1387-1394` |
